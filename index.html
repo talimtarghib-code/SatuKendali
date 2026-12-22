@@ -543,6 +543,7 @@ body.offline .banner-off{display:block}
    SATUKENDALI — frontend tunggal (GitHub Pages)
    ========================================================================= */
 const LOGIN_CODE='085813981751';
+const SYNC_URL='https://script.google.com/macros/s/AKfycbw2wT1aLjO6I1n8Y1QCwEa9tcc2LNPvLe_1vqn0yqyWpwjEeYUHF-n2DMf4j0PPHbhM/exec'; // <-- URL /exec akun master
 const APP_VER='1.0.0';
 const MANIFEST_JSON=`{
   "timeZone": "Asia/Jakarta",
@@ -603,7 +604,47 @@ const LS={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}
 let S={session:LS.get('sk_session',null),accounts:LS.get('sk_accounts',null),activeId:LS.get('sk_active','all')};
 let P=Object.assign({autoRefresh:true,showDemo:true,haptics:true},LS.get('sk_prefs',{}));
 const saveP=()=>LS.set('sk_prefs',P);
-const saveAcc=()=>LS.set('sk_accounts',S.accounts);
+function saveAcc(){
+  LS.set('sk_accounts',S.accounts);
+  const prev=LS.get('sk_sync_snapshot',{}),now=Date.now(),cur={};
+  S.accounts.filter(a=>a.type==='real').forEach(a=>{cur[a.id]=a;if(!prev[a.id]||JSON.stringify(prev[a.id])!==JSON.stringify(a))a.updatedAt=now});
+  const removed=LS.get('sk_removed',{});
+  Object.keys(prev).forEach(id=>{if(!cur[id])removed[id]=now});
+  LS.set('sk_removed',removed);LS.set('sk_sync_snapshot',cur);
+  LS.set('sk_accounts',S.accounts);
+  cloudPush();
+}
+/* ---- sinkronisasi antar-perangkat via akun master ---- */
+const syncUrl=()=>LS.get('sk_sync_url','')||SYNC_URL;
+let syncBusy=false,syncTimer=null;
+function cloudPush(){if(!syncUrl())return;clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncNow(true),1200)}
+function mergeRegistries(local,cloud){
+  const map={},removed={};
+  [cloud.removed||{},local.removed||{}].forEach(r=>Object.entries(r).forEach(([id,t])=>{removed[id]=Math.max(removed[id]||0,t)}));
+  [...(cloud.accounts||[]),...(local.accounts||[])].forEach(a=>{if(a.type!=='real')return;const e=map[a.id];if(!e||(a.updatedAt||0)>(e.updatedAt||0))map[a.id]=a});
+  Object.entries(removed).forEach(([id,t])=>{if(map[id]&&(map[id].updatedAt||0)<=t)delete map[id]});
+  return{accounts:Object.values(map),removed};
+}
+async function syncNow(silent){
+  const url=syncUrl();if(!url||syncBusy)return;syncBusy=true;
+  try{
+    const master={id:'__sync',type:'real',url};
+    const cloud=await api(master,'config_get',{}, {fresh:true});
+    const local={accounts:S.accounts.filter(a=>a.type==='real'),removed:LS.get('sk_removed',{})};
+    const merged=mergeRegistries(local,cloud);
+    const demos=S.accounts.filter(a=>a.type==='demo');
+    S.accounts=[...demos,...merged.accounts];
+    if(S.activeId!=='all'&&!S.accounts.find(a=>a.id===S.activeId))S.activeId='all';
+    LS.set('sk_removed',merged.removed);LS.set('sk_accounts',S.accounts);
+    LS.set('sk_sync_snapshot',Object.fromEntries(merged.accounts.map(a=>[a.id,a])));
+    await api(master,'config_set',{config:merged},{fresh:true});
+    LS.set('sk_sync_last',Date.now());
+    if(!silent)toast('Konfigurasi tersinkron ke cloud',{type:'info',timeout:2000});
+    if(!document.hidden&&['home','accounts'].includes(cur().name))render();
+  }catch(e){if(!silent)toast('Sinkron gagal: '+e.message,{type:'err'})}
+  syncBusy=false;
+}
+function cloudPull(){return syncNow(true)}
 const COLORS=['#0EA5E9','#6366F1','#F59E0B','#DB2777','#0D9488','#8B5CF6','#EA580C','#18A05E'];
 const getAcc=id=>S.accounts.find(a=>a.id===id);
 const visibleAccounts=()=>S.accounts.filter(a=>P.showDemo||a.type!=='demo');
@@ -1224,6 +1265,7 @@ VIEWS.accounts={title:'Akun & Pengaturan',html(){
  <button class="btn btn-p btn-block" data-act="add-account" style="margin-top:4px">${ic('plus')} Tambah Akun Google (deployment baru)</button>
  <div class="sec-t">${ic('settings','width:16px;height:16px;color:var(--deep)')}Pengaturan</div>
  <div class="card">
+   <div class="set-row" data-act="sync-setup" style="cursor:pointer"><span class="ficon" style="background:var(--sky100);color:var(--deep)">${ic('cloud')}</span><div class="tt"><b>Sinkronisasi Antar-Perangkat</b><span>${syncUrl()?'Aktif — terakhir '+(LS.get('sk_sync_last',0)?timeAgo(new Date(LS.get('sk_sync_last',0)).toISOString()):'belum pernah'):'Belum aktif — ketuk untuk mengatur'}</span></div>${ic('chevR','color:var(--mut)')}</div>
   <div class="set-row"><div class="tt"><b>Segarkan otomatis</b><span>Perbarui data beranda tiap 90 detik</span></div><label class="switch"><input type="checkbox" id="prefAuto" ${P.autoRefresh?'checked':''}><i></i></label></div>
   <div class="set-row"><div class="tt"><b>Tampilkan akun demo</b><span>3 akun contoh dengan data lengkap</span></div><label class="switch"><input type="checkbox" id="prefDemo" ${P.showDemo?'checked':''}><i></i></label></div>
   <div class="set-row"><div class="tt"><b>Getar halus</b><span>Umpan balik sentuh pada aksi utama</span></div><label class="switch"><input type="checkbox" id="prefHap" ${P.haptics?'checked':''}><i></i></label></div>
@@ -2317,6 +2359,14 @@ A['dl-backend']=async()=>{
  catch(e){toast('File Code.gs tidak ditemukan di repo. Salin manual dari berkas yang Anda terima.',{type:'err'})}
 };
 A['copy-manifest']=()=>copyText(MANIFEST_JSON,'appsscript.json disalin');
+A['sync-setup']=()=>{openSheet(sheetHTML('Sinkronisasi Antar-Perangkat',`
+ <div class="info-card">${ic('info')}<div>Daftar akun disimpan di deployment master Anda, sehingga HP, PC, dan perangkat lain otomatis terhubung tanpa input ulang. Yang disimpan hanya daftar koneksi — bukan isi email/Drive.</div></div>
+ <div class="field"><label>URL /exec akun master</label><input id="syncUrlIn" value="${esc(syncUrl())}" placeholder="https://script.google.com/macros/s/…/exec"></div>
+ <div class="kv"><span>Status</span><b>${syncUrl()?'Aktif':'Belum aktif'}</b></div>
+ <div class="kv"><span>Sinkron terakhir</span><b>${LS.get('sk_sync_last',0)?timeAgo(new Date(LS.get('sk_sync_last',0)).toISOString()):'—'}</b></div>`,
+ `<button class="btn btn-o" style="flex:1" data-act="sync-now">${ic('refresh')} Sinkronkan</button><button class="btn btn-p" style="flex:1" data-act="sync-url-save">${ic('check')} Simpan URL</button>`))};
+A['sync-url-save']=()=>{const v=$('#syncUrlIn').value.trim();if(!/^https:\/\/script\.google\.com\/.+\/exec$/.test(v)){toast('URL harus berakhiran /exec',{type:'err'});return}LS.set('sk_sync_url',v);back();setTimeout(()=>{syncNow(false);render()},100)};
+A['sync-now']=()=>syncNow(false);
 A['reset-demo']=()=>confirmSheet('Reset Data Demo','Semua perubahan pada 3 akun demo akan dikembalikan ke data awal. Akun tersambung tidak terpengaruh.',()=>{seedDemo();DB=LS.get('sk_demo_v2');clearCache();render();toast('Data demo dikembalikan ke awal')},'Reset',false);
 A['about']=()=>openSheet(sheetHTML('Tentang SatuKendali',`
  <div style="text-align:center;padding:8px 0 16px"><svg style="width:64px;height:64px"><use href="#i-logo"/></svg><h2 style="font-family:var(--disp);font-weight:800;font-size:20px;margin-top:10px">SatuKendali</h2><p style="font-size:12px;color:var(--mut)">v${APP_VER} · pusat kendali multi-akun Google</p></div>
@@ -2753,6 +2803,7 @@ A['pin-focus']=()=>{$('#pinInput').style.pointerEvents='auto';$('#pinInput').foc
    ========================================================================= */
 function startApp(){
  ensureDemoAccounts();
+ cloudPull().then(()=>{if(['home','accounts'].includes(cur().name))render()});
  $('#app').classList.remove('hide');
  stack=[{name:'home',params:{}}];render();
  setInterval(()=>{if(P.autoRefresh&&!document.hidden&&cur().name==='home'&&!sheetStack.length){clearCache();render()}},90000);
