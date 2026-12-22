@@ -98,6 +98,8 @@ function skRoute_(a, p) {
   switch (a) {
     /* identitas & ringkasan */
     case 'ping': return skPing_();
+    case 'config_get': return skConfigGet_();
+    case 'config_set': return skConfigSet_(p);
     case 'stats': return skStats_();
     /* drive */
     case 'drive_list': return skDriveList_(p);
@@ -211,7 +213,17 @@ function skRoute_(a, p) {
 }
 
 /* ============================ IDENTITAS / STATS =========================== */
-
+/* ====================== SINKRONISASI KONFIGURASI ====================== */
+function skConfigGet_() {
+  var s = PropertiesService.getScriptProperties().getProperty('SK_CONFIG');
+  return s ? JSON.parse(s) : { accounts: [], removed: {} };
+}
+function skConfigSet_(p) {
+  var s = JSON.stringify(p.config || {});
+  if (s.length > 8000) throw new Error('Konfigurasi terlalu besar.');
+  PropertiesService.getScriptProperties().setProperty('SK_CONFIG', s);
+  return { saved: true, rev: Date.now() };
+}
 function skPing_() {
   return { email: Session.getEffectiveUser().getEmail(), version: SK_VERSION, tz: Session.getScriptTimeZone() };
 }
